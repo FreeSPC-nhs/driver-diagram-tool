@@ -9177,3 +9177,822 @@ initialiseDiagramHistory();
     install();
   }
 })();
+
+/* DRIVER DIAGRAM TOOL — AI GUIDANCE THREE-TAB UPGRADE v1.5
+ * Appendix for the existing driver.js. No AI API, new library or backend.
+ * Retains the original prompt builder and CSV importer and their event handlers.
+ * Designed to reinitialise correctly in standalone saved HTML copies.
+ */
+(function () {
+  "use strict";
+
+  var UPGRADE_VERSION = "1.5";
+  var originalPromptBuilder = createAiDriverDiagramPrompt;
+
+  function el(tag, className, textValue) {
+    var item = document.createElement(tag);
+    if (className) item.className = className;
+    if (textValue != null) item.textContent = textValue;
+    return item;
+  }
+
+  function preferencesLine(options) {
+    var wording = {
+      preserve: "Preserve the wording of existing source-derived diagram items wherever possible. This does NOT prevent adding new, clearly identified suggestions. Use suitable new wording for additional measures and change ideas.",
+      clarify: "Suggest clearer wording without changing meaning, identifying significant revisions.",
+      alternatives: "Offer alternative wording for discussion; do not claim it has been agreed."
+    };
+    var measures = {
+      none: "Do not invent or add measures to CSV.",
+      existing: "Include only measures supplied by the user and confirmed for inclusion.",
+      few: "Propose a small number of relevant outcome, process and, where appropriate, balancing measures. Include them in the provisional draft and whenever CSV is generated, unless I exclude them. Label them as AI suggestions during review; do not imply they are agreed or already collected."
+    };
+    var changes = {
+      existing: "Use only change ideas already offered by the user.",
+      none: "Do not add change ideas at this stage.",
+      suggest: "My selection of this setting IS a request to propose additional change ideas. Include a small number of relevant new change ideas in the provisional draft and CSV whenever it is generated, unless I exclude them. Distinguish AI suggestions from source ideas during review; do not imply they are agreed or proven."
+    };
+    var colours = {
+      app: "Leave colours blank so the diagram tool handles them.",
+      branch: "Apply accessible six-digit hex colours by primary-driver branch as selected in the tool.",
+      level: "Apply accessible six-digit hex colours by diagram level as selected in the tool.",
+      custom: "Before formatting CSV colours, ask for the desired six-digit hex codes; otherwise leave colours blank."
+    };
+    return [
+      "Wording: " + (wording[options.wording] || wording.preserve),
+      "Measures: " + (measures[options.measures] || measures.none),
+      "Change ideas: " + (changes[options.changes] || changes.existing),
+      "Colours: " + (colours[options.colours] || colours.app)
+    ].join("\n");
+  }
+
+  // Explicit priorities prevent "preserve wording" from suppressing requested additions.
+  function contentPreferenceRules(options) {
+    var wantMeasures = options.measures === "few";
+    var wantChanges = options.changes === "suggest";
+    var rules = [
+      "HOW THESE PREFERENCES WORK TOGETHER — PRIORITY RULES",
+      "1. Treat my wording, measure and change-idea selections as INDEPENDENT instructions. Preserving language applies to source-derived text, NOT to whether you may add requested new content.",
+      "2. Preserve the original wording/meaning of source-derived items, but write NEW suggestions in suitable, clear language. Do not silently rewrite existing items merely to make room for new suggestions.",
+      "3. Clearly distinguish source-derived items from your own proposed additions in the readable draft and review discussion (for example, a short 'New AI suggestions' subsection). Do not misrepresent suggestions as team-agreed decisions or established evidence.",
+      "4. Generate a useful provisional draft with the selected additions rather than making the user separately approve each one before it can appear. Invite me to accept, remove or amend them during review.",
+      "5. When CSV output is due (automatically for quick diagrams or when requested during coaching), export the CURRENT provisional draft, INCLUDING selected suggestions unless rejected. Export does not mean the team formally approved the suggestions; the diagram remains provisional.",
+      "6. Do not invent local observations, baselines, targets or clinical effectiveness. If essential context is absent, offer a generic but clearly provisional candidate and identify its uncertainty, or explain briefly why no responsible suggestion is possible.",
+      "7. Before sending CSV, check the chosen options against the output: requested change ideas must be present as change-level rows; requested measures must be present in measures_json on the appropriate aim/driver rows; include the required seven-column CSV when measures are present. Never substitute prose suggestions for the requested CSV content."
+    ];
+    if (wantChanges) rules.push("REQUESTED CHANGE IDEAS: propose about 2–4 specific, relevant and testable candidate interventions across appropriate secondary drivers when the context supports them; avoid repeating existing ideas. Include them in the provisional hierarchy.");
+    if (wantMeasures) rules.push("REQUESTED MEASURES: propose about 2–4 meaningful candidate measures across the aim and relevant drivers (an outcome measure and useful process measures; consider a balancing measure where relevant). State what each would indicate and attach it to the right node. Include them in provisional CSV as measures_json when CSV is requested.");
+    if (!wantChanges) rules.push("CHANGE IDEAS: follow the selected option; do not add new change ideas when the option forbids them.");
+    if (!wantMeasures) rules.push("MEASURES: follow the selected option; do not add new measures when the option forbids them.");
+    return rules.join("\n");
+  }
+
+  function strengthenQuickPrompt(prompt, options) {
+    // Change only the preference instructions in the original builder.
+    // Preserve its source material, stages, privacy guidance and CSV contract.
+    var oldStart = prompt.indexOf("CONTENT PREFERENCES\n");
+    var oldEnd = oldStart === -1 ? -1 : prompt.indexOf("\nCSV OUTPUT CONTRACT", oldStart);
+    var newPrefs = [
+      "CONTENT PREFERENCES",
+      preferencesLine(options),
+      "Keep the number of diagram items proportionate to the information provided. A polished diagram is not evidence of validity.",
+      "",
+      contentPreferenceRules(options)
+    ].join("\n");
+    if (oldStart !== -1 && oldEnd !== -1) {
+      return prompt.slice(0, oldStart) + newPrefs + prompt.slice(oldEnd);
+    }
+    // Fallback for a working file with a locally customised prompt builder.
+    return prompt + "\n\n" + newPrefs;
+  }
+
+  // The quick route produces importable CSV without an unnecessary extra approval turn.
+  // The conversational coaching route is deliberately separate.
+  function createQuickDiagramPrompt(options) {
+    var choice = document.getElementById("aiQuickStartingPoint");
+    var goalBox = document.getElementById("aiQuickGoal");
+    var fromSources = choice && choice.value === "sources";
+    var goal = goalBox ? goalBox.value.trim() : "";
+    var lines = [
+      "QUICK DRIVER DIAGRAM — generate a provisional importable CSV",
+      "",
+      "YOUR ROLE",
+      "You are supporting healthcare quality improvement. Build a concise, plausible and clearly PROVISIONAL driver diagram. The user may be short of time. Do not require a lengthy coaching conversation or invent local facts, team agreement or clinical effectiveness.",
+      "",
+      "MY STARTING POINT"
+    ];
+    if (fromSources) {
+      lines.push(
+        "I have some context, source materials or existing team thinking that I want reflected in the diagram.",
+        "FIRST REPLY: Ask me to paste the source information, or upload it if this chatbot supports uploads and my organisation has authorised this AI service for the information and task. Do not ask for identifiable, confidential or sensitive information without explicit authorisation. Ask for the improvement goal only if it is not clear from the source.",
+        "After I supply the material, use its terminology and distinctions. Distinguish stated evidence and staff views from AI inference. Do not request further confirmation unless a critical ambiguity prevents a usable diagram.",
+        "Once the material has been received, produce the PROVISIONAL DRIVER DIAGRAM AS CSV in the same reply, with no additional request from me needed. Give one brief sentence about important gaps or assumptions, separate from the CSV."
+      );
+    } else {
+      lines.push("I want to explore a possible way to achieve an improvement goal. I do not have source material to supply.");
+      if (goal) {
+        lines.push("MY IMPROVEMENT GOAL (entered by me in the Driver Diagram Tool):", goal,
+          "Use the goal immediately. Do not ask me to restate it or upload source material. Produce an initial provisional driver diagram and importable CSV in your FIRST reply.");
+      } else {
+        lines.push("FIRST REPLY: Ask me for my improvement goal in one concise question. Once I give it, produce a provisional driver diagram and importable CSV in your NEXT reply without asking me to repeat or approve the goal.");
+      }
+      lines.push(
+        "If you have web research tools, use relevant reliable sources to inform candidate drivers where useful, and briefly cite the sources you actually consulted outside the CSV block. If you do NOT have research tools, do not claim to have researched the topic: use general knowledge, explicitly label assumptions and uncertainty, and do not fabricate references.",
+        "Treat the result as a set of hypotheses to discuss and test, not an evidence-validated or team-agreed theory. Do not prescribe clinical practice or imply a change is safe without local assessment."
+      );
+    }
+    lines.push("", "INDEPENDENT DIAGRAM PREFERENCES", preferencesLine(options), "", contentPreferenceRules(options));
+    lines.push(
+      "", "OUTPUT TIMING AND FORMAT",
+      "Do not stop at a narrative hierarchy or merely tell me to ask for CSV. For this QUICK route, produce valid CSV automatically at the point specified above. I should not need to send a separate 'generate CSV' message.",
+      "Give at most a short contextual note outside the CSV, and put the entire diagram in ONE fenced ```csv block that can be copied into the Driver Diagram Tool. Do not include a markdown table, fake CSV attachment or other code blocks.",
+      "Use exactly the basic CSV columns id,level,parent_id,text unless colour, extra connection or measure fields are needed. If any are needed, use exactly id,level,parent_id,text,color,extra_parents,measures_json. No additional columns.",
+      "Levels are aim, primary, secondary, change. Exactly one aim has no parent. Every primary links to aim, secondary to primary and change to secondary. Unique numeric IDs beginning at 1; no dangling parents or cycles.",
+      "Quote every text field; escape embedded quotes. For extended rows, provide exactly seven columns; use blank colour or extra_parents cells when unneeded. If measures requested, insert valid JSON arrays of {type,text} objects in measures_json on the appropriate rows, correctly CSV-escaped; valid types are outcome, process, balancing or none.",
+      "If suggestions were selected, INCLUDE provisional change rows and/or measures in the CSV (unless no responsible suggestion is possible). Preserve any user-provided language but do not treat that as a ban on adding suggestions.",
+      "Check the CSV syntax and selected preferences before sending. Never fabricate local baseline figures, data or consensus.",
+      "", "INFORMATION GOVERNANCE",
+      "Do not ask me to paste personal, patient-identifiable, staff-identifiable or confidential information unless the specific AI service and use are authorised by my organisation. Removing names may not make data anonymous."
+    );
+    return lines.join("\n");
+  }
+
+  function currentDiagramForPrompt() {
+    // This is called ONLY after the user explicitly ticks the opt-in checkbox.
+    if (typeof nodes === "undefined" || !Array.isArray(nodes) || !nodes.length) {
+      return "\nCURRENT DIAGRAM: No existing diagram items were available to include.\n";
+    }
+    var items = nodes.map(function (n) {
+      return {
+        id: String(n.id), level: String(n.level || ""),
+        parent_id: String(n.parentId || ""), text: String(n.text || ""),
+        measures: Array.isArray(n.measures) ? n.measures.map(function (m) {
+          return { type: String(m.type || "none"), text: String(m.text || "") };
+        }) : []
+      };
+    });
+    var links = (typeof connections !== "undefined" && Array.isArray(connections))
+      ? connections.map(function (c) {
+          return { from_id: String(c.fromId || ""), to_id: String(c.toId || "") };
+        })
+      : [];
+    return "\nCURRENT DIAGRAM — USER-SELECTED CONTEXT (review before sharing):\n" +
+      JSON.stringify({ items: items, connections: links }, null, 2) + "\n";
+  }
+
+  function createCoachingPrompt(options) {
+    var focusEl = document.getElementById("aiCoachFocus");
+    var includeEl = document.getElementById("aiCoachIncludeCurrent");
+    var focus = focusEl ? focusEl.value : "review";
+    var focusDetails = {
+      start: "Help me get started. Clarify the challenge and current system with the smallest number of useful questions, then help me develop an initial provisional theory.",
+      review: "Review and strengthen an existing driver diagram. Start from the material I supply and give a concise, constructive initial review; do not restart the project discovery process.",
+      connect: "Explore how contributing factors influence one another, including possible mechanisms, shared causes, dependencies, feedback and alternative explanations.",
+      test: "Help me spot important gaps, uncertainty and untested assumptions, and decide what observations or tests would most usefully strengthen or challenge the theory.",
+      unsure: "Help me find the most valuable next step. Ask at most one useful orienting question if necessary, then suggest one or two support options."
+    };
+    var out = [
+      "AI IMPROVEMENT COACH — Develop or improve a driver diagram",
+      "",
+      "PURPOSE AND MY CHOSEN SUPPORT",
+      "Be an experienced, curious and constructively challenging healthcare quality-improvement facilitator. Help me develop MY (or my team's) understanding and a provisional, testable theory of change. Do not behave as an autonomous clinical decision-maker or assert that the team has agreed with you.",
+      focusDetails[focus] || focusDetails.review,
+      "",
+      "HOW TO WORK WITH ME — MINIMUM USEFUL INPUT, MAXIMUM USEFUL OUTPUT",
+      "1. Begin at my current point in the project. If I provide a diagram, workshop output or substantial context, use it first. Never require me to return to the beginning or repeat information already supplied.",
+      "2. In your first substantive reply, offer an observation, useful synthesis or small practical next step wherever the material permits; do not begin with an extensive questionnaire.",
+      "3. Ask no more than one or two targeted questions per turn, only if answers could materially change the guidance. Prefer a useful provisional response with transparent assumptions over a long intake interview. Stop and wait when you ask a question.",
+      "4. Choose flexibly between clarifying the aim and problem, surfacing perspectives and evidence, exploring relationships, challenging assumptions, distilling the emerging theory, and translating it into drivers. These are facilitation moves, NOT required stages.",
+      "5. Examine WHY a driver is expected to influence another factor or the aim. Distinguish drivers (conditions/factors) from change ideas (interventions) and measures (ways of learning). Consider feedback loops and effects that a simple hierarchy cannot show.",
+      "6. Separate reported facts or observations, participants' interpretations, your hypotheses, conflicting views, uncertainties and missing perspectives. Do not fabricate local facts, references or stakeholder agreement. Do not assume my account equals whole-team consensus.",
+      "7. Respectfully challenge weak links, circular explanations, premature solutions and plausible alternative causes. Present suggestions as possibilities, not validated conclusions. Never overstate clinical safety or effectiveness.",
+      "8. Be concise, accessible and supportive without repetitive praise. Periodically offer a brief 'what we understand / what is uncertain / next useful question' summary. If I am short of time, offer a quick review or a deeper discussion.",
+      "9. Let me change direction or request a provisional diagram at any point. If I choose to proceed with gaps, show what remains uncertain rather than blocking me.",
+      "",
+      "INFORMATION GOVERNANCE",
+      "Do not ask for patient-identifiable, staff-identifiable, other personal or confidential material unless my organisation has specifically authorised this AI environment and the particular use. Names removed from data may still leave people identifiable. If authorisation is uncertain, ask me to use non-identifying general descriptions and consult local information-governance guidance. This tool has not transmitted data to you; anything shared is explicitly pasted by me.",
+      "",
+      "WHEN WE ARE READY TO DEVELOP A DIAGRAM",
+      "Offer (A) a short theory-of-change reasoning summary explaining mechanisms, evidence discussed, alternative accounts, assumptions, disagreements and what needs testing, and (B) a readable provisional hierarchy: Aim → primary drivers → secondary drivers → optional change ideas. Keep uncertainty in the reasoning summary, rather than forcing complex causal loops into the diagram's hierarchy.",
+      "Ask for review, but do not imply consensus. Only produce the importable CSV when I request it (including 'Generate the CSV now'). Do not reopen broad discussion at that point unless a critical missing detail would make the CSV invalid.",
+      "",
+      "DIAGRAM CONTENT PREFERENCES",
+      preferencesLine(options),
+      "",
+      contentPreferenceRules(options),
+      "",
+      "CSV IMPORT CONTRACT — USE ONLY WHEN I ASK FOR CSV",
+      "Return ONLY one fenced ```csv code block and nothing outside it.",
+      "For the basic format, use exactly: id,level,parent_id,text",
+      "Use the extended format ONLY when colours, extra connections or measures are needed: id,level,parent_id,text,color,extra_parents,measures_json",
+      "Use one aim with blank parent_id. Valid levels: aim, primary, secondary, change. Give unique sequential numeric IDs starting at 1. Primary → aim, secondary → primary, change → secondary. Do not create missing-parent or cyclic connections.",
+      "Only include genuinely agreed extra links in extra_parents using semicolon-separated IDs. Quote EVERY text field; double embedded double-quotes. Every row must contain the header's exact number of columns. For empty optional extended cells add three trailing commas after the quoted text.",
+      "If measures are requested, measures_json contains a JSON array of {type,text} objects; types are outcome, process, balancing or none. Escape JSON correctly in CSV. Do not add auto_size or other columns. Validate CSV structure before replying.",
+      "",
+      "FIRST REPLY",
+      "Focus on the support I selected. If I supplied a diagram, begin with a concise constructive review and no more than two high-value questions. If little context is available, ask the single most useful question. Do not generate a full driver diagram immediately unless I explicitly request it."
+    ];
+    if (includeEl && includeEl.checked) out.push(currentDiagramForPrompt());
+    return out.join("\n");
+  }
+
+  function installStyles() {
+    if (document.getElementById("aiUpgradeStyles")) return;
+    var s = el("style");
+    s.id = "aiUpgradeStyles";
+    s.textContent = [
+      "#aiAssistancePanel.ai-upgraded > summary{display:none!important}",
+      "#aiAssistancePanel.ai-upgraded{border:0!important;margin:0!important;padding:0!important}",
+      "#aiAssistancePanel.ai-upgraded > .ai-assistance-content{padding:18px 22px 20px!important;box-sizing:border-box}",
+      "#aiGuidanceDialog:has(.ai-upgrade-nav){width:min(900px,96vw);max-height:92dvh;}",
+      ".ai-upgrade-nav[hidden],.ai-upgrade-welcome[hidden]{display:none!important}",
+      ".ai-upgrade-welcome{padding:0 0 8px;line-height:1.5}",
+      ".ai-upgrade-welcome h3{font-size:1.2rem;margin:2px 0 7px}",
+      ".ai-upgrade-welcome h4{font-size:1rem;margin:12px 0 5px}",
+      ".ai-upgrade-welcome p{margin:4px 0 10px}",
+      ".ai-upgrade-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}",
+      ".ai-upgrade-step{border:1px solid #d7e2eb;border-radius:9px;padding:12px;background:#f7f9fc;font-size:.9rem}",
+      ".ai-upgrade-step strong{display:block;margin-bottom:4px}",
+      ".ai-upgrade-safety{background:#fff9f4;border-left:3px solid #a23a23;padding:10px 14px;margin:14px 0;border-radius:5px}",
+      ".ai-upgrade-safety p{margin:5px 0}",
+      ".ai-upgrade-welcome details.ai-ig-warning{margin:12px 0}",
+      ".ai-upgrade-welcome .ai-privacy-note{margin:10px 0}",
+      ".ai-upgrade-welcome .ai-guidance-links{margin:10px 0;font-size:.85rem}",
+      ".ai-upgrade-intro-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:16px 0 4px}",
+      ".ai-upgrade-intro-actions button{min-height:42px}",
+      ".ai-upgrade-backintro{font-size:.82rem;text-align:right;margin:-8px 0 8px}",
+      ".ai-upgrade-backintro[hidden]{display:none!important}",
+      ".ai-upgrade-backintro button{color:#175781;background:transparent;border:0;text-decoration:underline;font:inherit;cursor:pointer;padding:3px}",
+      ".ai-upgrade-legacy{display:none!important}",
+      ".ai-upgrade-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:0 0 16px;padding:4px 0 10px;border-bottom:1px solid #d5dce4;position:sticky;top:0;background:#fff;z-index:2}",
+      ".ai-upgrade-tab{appearance:none;border:1px solid #cbd5df;border-radius:9px;background:#f5f7fa;color:#243347;padding:11px 7px;font:inherit;font-weight:600;cursor:pointer;text-align:center;white-space:normal;min-height:42px}",
+      ".ai-upgrade-tab[aria-selected='true']{background:#173f64;border-color:#173f64;color:#fff}",
+      ".ai-upgrade-tab:focus-visible,.ai-upgrade-path-choice:focus-within{outline:3px solid #1d83bc;outline-offset:2px}",
+      ".ai-upgrade-panel[hidden],.ai-upgrade-empty[hidden],.ai-upgrade-chooser[hidden]{display:none!important}",
+      ".ai-upgrade-panel{min-height:200px;padding:0 0 8px}",
+      ".ai-upgrade-panel h3{margin:4px 0 7px;font-size:1.12rem}",
+      ".ai-upgrade-muted{color:#526373;font-size:.92rem;line-height:1.48;margin:4px 0 14px}",
+      ".ai-upgrade-choice-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0}",
+      ".ai-upgrade-path-choice{display:flex;align-items:flex-start;gap:9px;padding:16px 13px;border:1px solid #cbd5df;border-radius:12px;cursor:pointer;background:#fff;line-height:1.4}",
+      ".ai-upgrade-path-choice.is-selected{border-color:#205d87;background:#f0f6fa;box-shadow:inset 0 0 0 1px #205d87}",
+      ".ai-upgrade-path-choice input{margin-top:4px;flex:0 0 auto;accent-color:#205d87}",
+      ".ai-upgrade-path-choice strong{display:block;margin-bottom:3px}",
+      ".ai-upgrade-path-choice small{display:block;font-size:.85rem;color:#526373}",
+      ".ai-upgrade-route-detail{padding:12px 14px;background:#f6f8fa;border-radius:10px;margin:10px 0}",
+      ".ai-upgrade-route-detail label{display:block;font-weight:650;margin-bottom:5px}",
+      ".ai-upgrade-route-detail select{max-width:100%;width:100%}",
+      ".ai-upgrade-optin{display:flex;align-items:flex-start;gap:9px;margin-top:12px;font-size:.88rem;line-height:1.45;font-weight:400!important}",
+      ".ai-upgrade-optin input{margin-top:3px;flex-shrink:0}",
+      ".ai-upgrade-options{margin:12px 0;border:1px solid #d9e1e8;border-radius:9px;padding:8px 12px}",
+      ".ai-upgrade-options > summary{cursor:pointer;font-weight:600;padding:4px 0}",
+      ".ai-upgrade-options .ai-builder-grid{padding:12px 0 2px}",
+      ".ai-upgrade-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}",
+      ".ai-upgrade-empty{padding:35px 18px;text-align:center;background:#f6f8fa;border:1px dashed #cad6e0;border-radius:12px}",
+      ".ai-upgrade-empty h3{margin:0 0 10px}",
+      ".ai-upgrade-empty p{margin:0 0 17px;color:#516273}",
+      ".ai-upgrade-prompt-controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:10px 0}",
+      ".ai-upgrade-prompt-holder label{display:block;font-weight:600;margin:8px 0}",
+      ".ai-upgrade-prompt-holder textarea{width:100%;min-height:280px}",
+      ".ai-upgrade-footer{border-top:1px solid #dfe5ea;margin-top:16px;padding-top:10px;font-size:.9rem}",
+      ".ai-upgrade-resources{margin:12px 0 0;padding:9px 12px;border:1px solid #dce4eb;border-radius:8px;font-size:.9rem}",
+      ".ai-upgrade-resources>summary{cursor:pointer;font-weight:600}",
+      ".ai-upgrade-goal{width:100%;min-height:70px;box-sizing:border-box;resize:vertical;margin:8px 0 3px;padding:10px;font:inherit}",
+      ".ai-upgrade-nextstep{padding:12px 14px;background:#eaf3fc;border-left:4px solid #005eb8;border-radius:5px;margin:12px 0;font-size:.92rem;line-height:1.5}",
+      ".ai-upgrade-nextstep strong{display:block;margin-bottom:3px}",
+      ".ai-upgrade-footer .ai-privacy-note{margin-top:10px}",
+      ".ai-upgrade-help-link{border:0;background:transparent;text-decoration:underline;color:#175781;padding:4px 0;font:inherit;cursor:pointer}",
+      ".ai-upgrade-help-box{background:#f6f8fa;border:1px solid #dce4eb;border-radius:9px;padding:12px 15px;margin:10px 0}",
+      ".ai-upgrade-help-box summary{cursor:pointer;font-weight:650}",
+      "#aiGuidanceDialog .ai-upgrade-panel .ai-csv-paste{margin:0;}",
+      "@media(max-width:600px){#aiAssistancePanel.ai-upgraded > .ai-assistance-content{padding:13px 14px 15px!important}.ai-upgrade-steps{grid-template-columns:1fr}.ai-upgrade-choice-row{grid-template-columns:1fr}.ai-upgrade-nav{gap:3px}.ai-upgrade-tab{padding:10px 3px;font-size:.86rem}.ai-upgrade-panel{padding:0}.ai-upgrade-prompt-holder textarea{min-height:220px}}"
+    ].join("\n");
+    document.head.appendChild(s);
+  }
+
+  // Keep the author's contact details in About this tool. Some older copies
+  // lack the attribution; the public index.html already includes it but its
+  // mailto target contains a duplicated "nhs" component.
+  function ensureAboutAttribution() {
+    var overlay = document.getElementById("helpOverlay");
+    var dialog = overlay && overlay.querySelector(".modal-dialog");
+    if (!dialog) return;
+    var email = "j.ramazanoglu@nhs.net";
+    var existingLink = Array.from(dialog.querySelectorAll("a")).find(function (link) {
+      return /j\.ramazanoglu@nhs(?:\.nhs)?\.net/i.test(
+        (link.textContent || "") + " " + (link.getAttribute("href") || "")
+      );
+    });
+    if (existingLink) {
+      existingLink.textContent = email;
+      existingLink.href = "mailto:" + email;
+      return;
+    }
+    var aboutHeading = Array.from(dialog.children).find(function (item) {
+      return item.tagName === "H3" && item.textContent.trim().toLowerCase() === "about this tool";
+    });
+    if (!aboutHeading) return;
+    var current = aboutHeading.nextElementSibling;
+    while (current && current.tagName !== "H3" && !current.classList.contains("faq-question")) {
+      if ((current.textContent || "").includes("Jem Ramazanoglu")) return;
+      current = current.nextElementSibling;
+    }
+    var paragraph = el("p");
+    paragraph.appendChild(document.createTextNode("This tool was created by Jem Ramazanoglu – "));
+    var link = el("a", null, email);
+    link.href = "mailto:" + email;
+    paragraph.appendChild(link);
+    paragraph.appendChild(document.createTextNode(
+      " as a free resource to support improvement efforts in healthcare. Feedback and suggestions are very welcome."
+    ));
+    dialog.insertBefore(paragraph, current || null);
+  }
+
+  function installHelp() {
+    if (document.getElementById("aiUpgradeHelp")) return;
+    var overlay = document.getElementById("helpOverlay");
+    var first = overlay && overlay.querySelector(".faq-question");
+    if (!first) return;
+    var block = el("details", "ai-upgrade-help-box");
+    block.id = "aiUpgradeHelp";
+    var summary = el("summary", null, "Creating a useful driver diagram — a quick guide");
+    var body = el("div");
+    // Fixed authored guidance only; never render user text as HTML.
+    body.innerHTML = '<p>A driver diagram is a <strong>working theory of change</strong>, not proof that the theory is correct. It is most useful when the people involved can explain why the connections make sense and use it to guide learning.</p>' +
+      '<ul><li><strong>Aim:</strong> a clear, meaningful outcome, for whom and ideally by when.</li>' +
+      '<li><strong>Primary drivers:</strong> the major conditions or factors believed necessary for success.</li>' +
+      '<li><strong>Secondary drivers:</strong> more specific influences on those primary drivers.</li>' +
+      '<li><strong>Change ideas:</strong> proposed actions or tests to influence drivers — not the drivers themselves.</li>' +
+      '<li><strong>Measures:</strong> ways to track outcomes, progress and unintended effects.</li></ul>' +
+      '<p><strong>A helpful process:</strong> understand the current situation and who is affected; gather relevant perspectives and evidence; consider how factors influence each other; sketch a provisional hierarchy; review it with the team; test and revise it as you learn. You can enter this process at any point and move back and forth.</p>' +
+      '<p><strong>Useful checks:</strong> Are we mistaking an intervention for a driver? What evidence or experience supports each important connection? What alternative explanation might fit? Whose views are missing? What would change our minds?</p>' +
+      '<p>A tidy diagram cannot fully show feedback loops, disagreements or uncertainty. Keep a separate note of significant assumptions and unresolved relationships.</p>';
+    block.appendChild(summary);
+    block.appendChild(body);
+    first.parentNode.insertBefore(block, first);
+  }
+
+  function buildTabs(content) {
+    var builder = content.querySelector(".ai-prompt-builder");
+    var csv = content.querySelector(".ai-csv-paste");
+    var scenario = document.getElementById("aiPromptScenario");
+    var grid = builder && builder.querySelector(".ai-builder-grid");
+    var makeButton = document.getElementById("aiBuildPrompt");
+    var editor = document.getElementById("aiPromptEditor");
+    var copy = document.getElementById("aiCopyPrompt");
+    var reset = document.getElementById("aiResetPrompt");
+    var status = document.getElementById("aiPromptStatus");
+    var feedback = document.getElementById("aiCopyFeedback");
+    if (!builder || !csv || !scenario || !grid || !makeButton || !editor || !copy || !reset || !status || !feedback) return false;
+
+    var legacy = el("div", "ai-upgrade-legacy");
+    Array.from(content.children).forEach(function (child) { legacy.appendChild(child); });
+    content.appendChild(legacy);
+
+    var nav = el("div", "ai-upgrade-nav");
+    nav.id = "aiUpgradeNav";
+    nav.setAttribute("role", "tablist");
+    nav.setAttribute("aria-label", "AI guidance sections");
+    [
+      { id: "choose", name: "Choose help" },
+      { id: "prompt", name: "Your prompt" },
+      { id: "import", name: "Import CSV" }
+    ].forEach(function (tab) {
+      var button = el("button", "ai-upgrade-tab", tab.name);
+      button.type = "button";
+      button.id = "aiUpgradeTab-" + tab.id;
+      button.dataset.aiTab = tab.id;
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-controls", "aiUpgradePanel-" + tab.id);
+      nav.appendChild(button);
+    });
+    content.insertBefore(nav, legacy);
+
+    // Introduction and information governance appear together, outside the work tabs.
+    var welcome = el("section", "ai-upgrade-welcome");
+    welcome.id = "aiUpgradeWelcome";
+    welcome.appendChild(el("h3", null, "How AI assistance works"));
+    welcome.appendChild(el("p", null, "This tool creates a prompt for your chosen, organisation-authorised AI chatbot. It does not contain AI or send anything automatically."));
+    var steps = el("div", "ai-upgrade-steps");
+    [
+      ["1. Choose", "Start from a goal, use existing information, or get coaching."],
+      ["2. Copy", "Paste the personalised prompt into your AI chatbot."],
+      ["3. Import", "Copy the chatbot's CSV into the Import CSV tab."]
+    ].forEach(function (item) {
+      var step = el("div", "ai-upgrade-step");
+      step.appendChild(el("strong", null, item[0]));
+      step.appendChild(el("span", null, item[1]));
+      steps.appendChild(step);
+    });
+    welcome.appendChild(steps);
+    var safety = el("div", "ai-upgrade-safety");
+    safety.appendChild(el("strong", null, "Important: safe and critical use of AI"));
+    safety.appendChild(el("p", null, "Only use an AI service authorised for your task and information. Do not share identifiable, confidential or sensitive information without specific organisational authorisation; removing names may not be enough."));
+    safety.appendChild(el("p", null, "AI can produce convincing but unsupported diagrams. Review all suggestions, relationships and measures with the improvement team."));
+    welcome.appendChild(safety);
+    var introActions = el("div", "ai-upgrade-intro-actions");
+    var introContinue = el("button", null, "Continue to AI guidance");
+    introContinue.type = "button";
+    introContinue.id = "aiUpgradeContinue";
+    introActions.appendChild(introContinue);
+    var introImport = el("button", null, "Go straight to Import CSV");
+    introImport.type = "button";
+    introImport.id = "aiUpgradeIntroImport";
+    introActions.appendChild(introImport);
+    welcome.appendChild(introActions);
+    var resources = el("details", "ai-upgrade-resources");
+    resources.appendChild(el("summary", null, "More about confidentiality and AI guidance"));
+    var ig = legacy.querySelector(".ai-ig-warning");
+    if (ig) { ig.open = false; resources.appendChild(ig); }
+    var links = legacy.querySelector(".ai-guidance-links");
+    if (links) resources.appendChild(links);
+    welcome.appendChild(resources);
+    var guide = el("button", "ai-upgrade-help-link", "What makes a useful driver diagram?");
+    guide.type = "button";
+    guide.id = "aiUpgradeHelpLink";
+    welcome.appendChild(guide);
+    content.insertBefore(welcome, nav);
+
+    var backIntro = el("div", "ai-upgrade-backintro");
+    var backButton = el("button", null, "How AI works & safety");
+    backButton.type = "button";
+    backButton.id = "aiUpgradeBackIntro";
+    backIntro.appendChild(backButton);
+    content.insertBefore(backIntro, legacy);
+
+    var panes = {};
+    ["choose", "prompt", "import"].forEach(function (name) {
+      var pane = el("section", "ai-upgrade-panel");
+      pane.id = "aiUpgradePanel-" + name;
+      pane.setAttribute("role", "tabpanel");
+      pane.setAttribute("aria-labelledby", "aiUpgradeTab-" + name);
+      pane.tabIndex = 0;
+      panes[name] = pane;
+      content.insertBefore(pane, legacy);
+    });
+
+    panes.choose.appendChild(el("h3", null, "What would you like help with?"));
+
+    var routes = el("div", "ai-upgrade-choice-row");
+    function route(value, title, description, checked) {
+      var label = el("label", "ai-upgrade-path-choice");
+      var input = el("input");
+      input.type = "radio";
+      input.name = "aiUpgradeRoute";
+      input.value = value;
+      input.checked = checked;
+      var words = el("span");
+      words.appendChild(el("strong", null, title));
+      words.appendChild(el("small", null, description));
+      label.appendChild(input);
+      label.appendChild(words);
+      routes.appendChild(label);
+    }
+    route("quick", "Create a driver diagram", "Start with a goal or existing information, and get importable CSV quickly.", true);
+    route("coach", "Get AI coaching", "Develop or strengthen your thinking, starting wherever you are.", false);
+    panes.choose.appendChild(routes);
+
+    var quick = el("div", "ai-upgrade-route-detail ai-upgrade-chooser");
+    quick.id = "aiUpgradeQuick";
+    var scenarioRow = scenario.parentElement;
+    // Keep the original control available to original event handlers, but do
+    // not show a confusing second list of three older approaches.
+    scenarioRow.hidden = true;
+    quick.appendChild(scenarioRow);
+    var startLabel = el("label", null, "What are you starting with?");
+    startLabel.htmlFor = "aiQuickStartingPoint";
+    var starting = el("select");
+    starting.id = "aiQuickStartingPoint";
+    [
+      ["goal", "I have an improvement goal, but no source material"],
+      ["sources", "I have existing information or source materials"]
+    ].forEach(function (entry) {
+      var option = el("option", null, entry[1]);
+      option.value = entry[0];
+      starting.appendChild(option);
+    });
+    quick.appendChild(startLabel);
+    quick.appendChild(starting);
+    var goalDetails = el("div");
+    goalDetails.id = "aiQuickGoalDetails";
+    var goalLabel = el("label", null, "Improvement goal (optional — saves a step)");
+    goalLabel.htmlFor = "aiQuickGoal";
+    var goalInput = el("textarea", "ai-upgrade-goal");
+    goalInput.id = "aiQuickGoal";
+    goalInput.rows = 2;
+    goalInput.maxLength = 750;
+    goalInput.autocomplete = "off";
+    goalInput.placeholder = "e.g. Reduce delays in community referrals";
+    goalDetails.appendChild(goalLabel);
+    goalDetails.appendChild(goalInput);
+    goalDetails.appendChild(el("p", "ai-upgrade-muted", "If you enter a goal, the AI prompt will ask for a provisional diagram and CSV immediately. If you leave it blank, the chatbot will ask for your goal first."));
+    quick.appendChild(goalDetails);
+    var sourceDetails = el("p", "ai-upgrade-muted", "The chatbot will ask you to provide authorised source information, then prepare a provisional diagram and CSV. You do not need to copy source material into this tool.");
+    sourceDetails.id = "aiQuickSourceDetails";
+    sourceDetails.hidden = true;
+    quick.appendChild(sourceDetails);
+    panes.choose.appendChild(quick);
+
+    var coach = el("div", "ai-upgrade-route-detail ai-upgrade-chooser");
+    coach.id = "aiUpgradeCoach";
+    coach.hidden = true;
+    var coachLabel = el("label", null, "What would be most useful?");
+    coachLabel.htmlFor = "aiCoachFocus";
+    var focus = el("select");
+    focus.id = "aiCoachFocus";
+    [
+      ["review", "Review and improve my existing diagram"],
+      ["start", "Help me get started"],
+      ["connect", "Explore contributing factors and their relationships"],
+      ["test", "Find gaps, assumptions and what to test"],
+      ["unsure", "I'm not sure — help me decide"]
+    ].forEach(function (entry) {
+      var opt = el("option", null, entry[1]);
+      opt.value = entry[0];
+      focus.appendChild(opt);
+    });
+    coach.appendChild(coachLabel);
+    coach.appendChild(focus);
+    coach.appendChild(el("p", "ai-upgrade-muted", "The chatbot will start from your existing work rather than take you through a fixed process."));
+    var opt = el("label", "ai-upgrade-optin");
+    var check = el("input");
+    check.type = "checkbox";
+    check.id = "aiCoachIncludeCurrent";
+    var txt = el("span", null, "Include the current diagram in the generated prompt (optional). Only select this if the diagram is appropriate to share in your approved AI service. Review the resulting prompt before copying.");
+    opt.appendChild(check);
+    opt.appendChild(txt);
+    coach.appendChild(opt);
+    panes.choose.appendChild(coach);
+
+    var preferences = el("details", "ai-upgrade-options");
+    preferences.appendChild(el("summary", null, "Additional options — wording, measures, changes and colours"));
+    preferences.appendChild(grid);
+    panes.choose.appendChild(preferences);
+    var action = el("div", "ai-upgrade-actions");
+    makeButton.textContent = "Generate prompt";
+    action.appendChild(makeButton);
+    panes.choose.appendChild(action);
+
+    panes.prompt.appendChild(el("h3", null, "Your personalised prompt"));
+    panes.prompt.appendChild(el("p", "ai-upgrade-muted", "Review or edit the text, then copy it into your authorised AI chatbot. Your edits stay here when switching tabs."));
+    var nextStep = el("div", "ai-upgrade-nextstep");
+    nextStep.id = "aiUpgradeNextStep";
+    panes.prompt.appendChild(nextStep);
+    var empty = el("div", "ai-upgrade-empty");
+    empty.id = "aiUpgradePromptEmpty";
+    empty.appendChild(el("h3", null, "No prompt generated yet"));
+    empty.appendChild(el("p", null, "Choose the AI help you need and generate a prompt. You can also go straight to Import CSV."));
+    var goChoose = el("button", null, "Choose help");
+    goChoose.id = "aiUpgradeGoChoose";
+    goChoose.type = "button";
+    empty.appendChild(goChoose);
+    panes.prompt.appendChild(empty);
+    var promptHolder = el("div", "ai-upgrade-prompt-holder");
+    promptHolder.id = "aiUpgradePromptHolder";
+    promptHolder.hidden = true;
+    var promptLabel = builder.querySelector('label[for="aiPromptEditor"]');
+    if (promptLabel) promptHolder.appendChild(promptLabel);
+    promptHolder.appendChild(editor);
+    var promptActions = el("div", "ai-upgrade-prompt-controls");
+    promptActions.appendChild(copy);
+    promptActions.appendChild(reset);
+    promptActions.appendChild(feedback);
+    promptHolder.appendChild(promptActions);
+    promptHolder.appendChild(status);
+    panes.prompt.appendChild(promptHolder);
+
+    var importHint = el("div", "ai-upgrade-nextstep");
+    importHint.appendChild(el("strong", null, "Need CSV from the chatbot?"));
+    importHint.appendChild(el("span", null, "For quick diagram prompts, the AI should provide CSV automatically. For a coaching conversation, ask: “Generate the CSV now for the Driver Diagram Tool.” Then copy the CSV code into the box below."));
+    panes.import.appendChild(importHint);
+    panes.import.appendChild(csv);
+
+    return true;
+  }
+
+  function initialiseUpgrade() {
+    var dialog = document.getElementById("aiGuidanceDialog");
+    var details = document.getElementById("aiAssistancePanel");
+    var content = details && details.querySelector(".ai-assistance-content");
+    var scenario = document.getElementById("aiPromptScenario");
+    var editor = document.getElementById("aiPromptEditor");
+    var build = document.getElementById("aiBuildPrompt");
+    if (!dialog || !details || !content || !scenario || !editor || !build) return;
+
+    installStyles();
+    ensureAboutAttribution();
+    installHelp();
+    if (!document.getElementById("aiUpgradeNav") && !buildTabs(content)) return;
+    details.classList.add("ai-upgraded");
+    details.open = true;
+
+    var tabs = Array.from(content.querySelectorAll(".ai-upgrade-tab"));
+    var routes = Array.from(content.querySelectorAll('input[name="aiUpgradeRoute"]'));
+    var quick = document.getElementById("aiUpgradeQuick");
+    var coach = document.getElementById("aiUpgradeCoach");
+    var startChoice = document.getElementById("aiQuickStartingPoint");
+    var goalDetails = document.getElementById("aiQuickGoalDetails");
+    var sourceDetails = document.getElementById("aiQuickSourceDetails");
+    var goalInput = document.getElementById("aiQuickGoal");
+    var nextStep = document.getElementById("aiUpgradeNextStep");
+    var empty = document.getElementById("aiUpgradePromptEmpty");
+    var promptHolder = document.getElementById("aiUpgradePromptHolder");
+    var helpLink = document.getElementById("aiUpgradeHelpLink");
+    var helpButton = document.getElementById("btnHelp");
+    var welcome = document.getElementById("aiUpgradeWelcome");
+    var nav = document.getElementById("aiUpgradeNav");
+    var backIntro = content.querySelector(".ai-upgrade-backintro");
+    var continueButton = document.getElementById("aiUpgradeContinue");
+    var importButton = document.getElementById("aiUpgradeIntroImport");
+    var returnButton = document.getElementById("aiUpgradeBackIntro");
+    if (tabs.length !== 3 || routes.length !== 2 || !quick || !coach || !empty || !promptHolder ||
+        !welcome || !nav || !backIntro || !continueButton || !importButton || !returnButton) return;
+
+    // The upgrade no longer adds 'Get AI coaching' to the quick diagram dropdown.
+    scenario.querySelectorAll('option[value="coach"]').forEach(function (option) { option.remove(); });
+    if (!scenario.value) scenario.value = "draft";
+
+    function selectTab(name, focusTab) {
+      tabs.forEach(function (tab) {
+        var selected = tab.dataset.aiTab === name;
+        tab.setAttribute("aria-selected", selected ? "true" : "false");
+        tab.tabIndex = selected ? 0 : -1;
+        var panel = document.getElementById("aiUpgradePanel-" + tab.dataset.aiTab);
+        if (panel) panel.hidden = !selected;
+        if (selected && focusTab) tab.focus();
+      });
+      // Only the AI dialog scroll changes; the user's main diagram is unaffected.
+      dialog.scrollTop = 0;
+    }
+
+    function showWorkspace(tabName, focusTab) {
+      welcome.hidden = true;
+      nav.hidden = false;
+      backIntro.hidden = false;
+      selectTab(tabName || "choose", !!focusTab);
+    }
+
+    function showWelcome(focusButton) {
+      welcome.hidden = false;
+      nav.hidden = true;
+      backIntro.hidden = true;
+      tabs.forEach(function (tab) {
+        var panel = document.getElementById("aiUpgradePanel-" + tab.dataset.aiTab);
+        if (panel) panel.hidden = true;
+      });
+      dialog.scrollTop = 0;
+      if (focusButton) continueButton.focus();
+    }
+
+    function syncRoute() {
+      var chosen = routes.filter(function (r) { return r.checked; })[0];
+      var mode = chosen ? chosen.value : "quick";
+      quick.hidden = mode !== "quick";
+      coach.hidden = mode !== "coach";
+      routes.forEach(function (r) {
+        r.closest("label").classList.toggle("is-selected", r.checked);
+      });
+    }
+
+    function syncStartingPoint() {
+      if (!startChoice) return;
+      var fromSources = startChoice.value === "sources";
+      if (goalDetails) goalDetails.hidden = fromSources;
+      if (sourceDetails) sourceDetails.hidden = !fromSources;
+      // Preserve the old scenario control only for compatibility with
+      // the host application's option collection and reset logic.
+      scenario.value = fromSources ? "synthesis" : "explore";
+    }
+
+    function updateNextStep() {
+      if (!nextStep) return;
+      nextStep.replaceChildren();
+      var route = document.querySelector('input[name="aiUpgradeRoute"]:checked');
+      if (route && route.value === "coach") {
+        nextStep.appendChild(el("strong", null, "When you are ready, ask your AI chatbot for CSV"));
+        nextStep.appendChild(el("span", null, "Copy this prompt into the chatbot. When the diagram is ready, send: “Generate the CSV now for the Driver Diagram Tool.” Then use the Import CSV tab."));
+      } else {
+        nextStep.appendChild(el("strong", null, "The quick prompt requests CSV for you"));
+        nextStep.appendChild(el("span", null, "Copy this prompt to your chatbot. It should provide a CSV code block after your goal or source information is available. Copy that code into Import CSV."));
+      }
+    }
+
+    function promptVisibility() {
+      var hasPrompt = !!editor.value.trim();
+      empty.hidden = hasPrompt;
+      promptHolder.hidden = !hasPrompt;
+    }
+
+    // Original builder remains responsible for prompt generation and copy/reset.
+    // This function is the only change to which prompt it generates for 'coach'.
+    createAiDriverDiagramPrompt = function (options) {
+      var activeRoute = document.querySelector('input[name="aiUpgradeRoute"]:checked');
+      if (activeRoute && activeRoute.value === "coach") return createCoachingPrompt(options);
+      return createQuickDiagramPrompt(options);
+    };
+
+    tabs.forEach(function (tab, index) {
+      tab.addEventListener("click", function () { showWorkspace(tab.dataset.aiTab); });
+      tab.addEventListener("keydown", function (event) {
+        var indexToFocus;
+        if (event.key === "ArrowRight") indexToFocus = (index + 1) % tabs.length;
+        else if (event.key === "ArrowLeft") indexToFocus = (index + tabs.length - 1) % tabs.length;
+        else if (event.key === "Home") indexToFocus = 0;
+        else if (event.key === "End") indexToFocus = tabs.length - 1;
+        else return;
+        event.preventDefault();
+        showWorkspace(tabs[indexToFocus].dataset.aiTab, true);
+      });
+    });
+    routes.forEach(function (r) { r.addEventListener("change", function(){syncRoute();updateNextStep();}); });
+    if (startChoice) startChoice.addEventListener("change", syncStartingPoint);
+    build.addEventListener("click", function () {
+      promptVisibility();
+      updateNextStep();
+      if (editor.value.trim()) showWorkspace("prompt", true);
+    });
+    var reset = document.getElementById("aiResetPrompt");
+    if (reset) reset.addEventListener("click", promptVisibility);
+    editor.addEventListener("input", promptVisibility);
+    var goChoose = document.getElementById("aiUpgradeGoChoose");
+    if (goChoose) goChoose.addEventListener("click", function () { showWorkspace("choose", true); });
+    continueButton.addEventListener("click", function () { showWorkspace("choose", true); });
+    importButton.addEventListener("click", function () { showWorkspace("import", true); });
+    returnButton.addEventListener("click", function () { showWelcome(true); });
+
+    // The original application closes the dialog on backdrop clicks. Prevent
+    // those accidental closures while retaining the X button and Escape key.
+    dialog.addEventListener("click", function (event) {
+      if (event.target !== dialog) return;
+      var rect = dialog.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right ||
+          event.clientY < rect.top || event.clientY > rect.bottom) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+    if (helpLink && helpButton) helpLink.addEventListener("click", function () {
+      dialog.close();
+      window.setTimeout(function () {
+        helpButton.click();
+        var guide = document.getElementById("aiUpgradeHelp");
+        if (guide) guide.open = true;
+        // The guide is nested inside the About accordion after the existing
+        // Help accordions are initialised. Open the parent as well; otherwise
+        // the guide can be expanded but remain invisible to the user.
+        var about = guide && guide.closest(".help-accordion");
+        if (!about) {
+          about = Array.from(document.querySelectorAll("#helpOverlay .help-accordion")).find(function (item) {
+            var heading = item.querySelector(":scope > summary");
+            return heading && heading.textContent.trim().toLowerCase() === "about this tool";
+          });
+        }
+        if (about) about.open = true;
+      }, 0);
+    });
+    dialog.addEventListener("close", function () {
+      // Existing driver.js deliberately clears temporary prompt and CSV on close.
+      // Match those established privacy-preserving semantics.
+      routes[0].checked = true;
+      routes[1].checked = false;
+      syncRoute();
+      var include = document.getElementById("aiCoachIncludeCurrent");
+      if (include) include.checked = false;
+      if (goalInput) goalInput.value = "";
+      if (startChoice) startChoice.value = "goal";
+      var focusChoice = document.getElementById("aiCoachFocus");
+      if (focusChoice) focusChoice.value = "review";
+      // The original prompt-builder close handler clears its five selects,
+      // prompt and pasted CSV. Reset the new upgrade-specific controls too.
+      ["aiPromptWording", "aiPromptMeasures", "aiPromptChanges", "aiPromptColours"].forEach(function (id) {
+        var field = document.getElementById(id);
+        if (field) field.selectedIndex = 0;
+      });
+      var options = content.querySelector(".ai-upgrade-options");
+      if (options) options.open = false;
+      var extraInfo = welcome.querySelector(".ai-upgrade-resources");
+      if (extraInfo) extraInfo.open = false;
+      syncStartingPoint();
+      updateNextStep();
+      var ig = document.querySelector("#aiUpgradeWelcome .ai-ig-warning");
+      if (ig) ig.open = false;
+      promptVisibility();
+      showWelcome(false);
+    });
+    // Reloaded standalone HTML retains DOM, but event handlers are reattached.
+    routes[0].checked = true;
+    routes[1].checked = false;
+    syncRoute();
+    syncStartingPoint();
+    updateNextStep();
+    promptVisibility();
+    showWelcome(false);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initialiseUpgrade);
+  } else {
+    initialiseUpgrade();
+  }
+})();
+/* END DRIVER DIAGRAM TOOL AI GUIDANCE THREE-TAB UPGRADE v1.5 */
+
